@@ -1,0 +1,272 @@
+"use client";
+
+import Uppy from "@uppy/core";
+import AwsS3 from "@uppy/aws-s3";
+import { useDirectUploadStore } from "@/lib/store/useDirectUploadStore";
+import { error as logError, log } from "@/utils/logger";
+import {
+  abortSession,
+  completeSession,
+  listOpenSessions,
+  listParts,
+  partSizeFor,
+  problemMessage,
+  signPart,
+  startSession,
+  type UploadKind,
+  type UploadSession,
+} from "./sessionsApi";
+
+// Browser-direct, resumable uploads to object storage.
+//
+// One Uppy instance per upload slot (source video, trailer, poster), kept at
+// module scope so an upload keeps running while the user moves between
+// wizard steps. Parts go straight to storage through signed URLs; the backend
+// only signs parts and verifies the assembled file.
+
+type UploadMeta = { kind: UploadKind; videoId: number };
+type UploadBody = Record<string, never>;
+type UploadUppy = Uppy<UploadMeta, UploadBody>;
+
+const instances = new Map<UploadKind, UploadUppy>();
+// Verified session from the last completion, per slot (one file per slot).
+const completedSessions = new Map<UploadKind, UploadSession>();
+const pending = new Map<
+  UploadKind,
+  { resolve: (s: UploadSession) => void; reject: (e: Error) => void }
+>();
+
+// Local preview of the source file while it is still uploading (lost on reload).
+let localSourcePreviewUrl: string | null = null;
+
+/**
+ * Re-throws an API error in the shape Uppy's retry logic understands:
+ * network failures and 5xx are retried; 4xx (validation) are not.
+ */
+function asUppyError(err: unknown, fallback: string): Error {
+  const status =
+    (err as { response?: { status?: number } })?.response?.status ?? 0;
+  const wrapped = new Error(problemMessage(err, fallback)) as Error & {
+    source?: { status: number };
+  };
+  // Uppy retries a bare 400; ours are deterministic rejections, so report 422.
+  wrapped.source = { status: status === 400 ? 422 : status };
+  return wrapped;
+}
+
+function store() {
+  return useDirectUploadStore.getState();
+}
+
+function getUppy(kind: UploadKind): UploadUppy {
+  const existing = instances.get(kind);
+  if (existing) return existing;
+
+  const uppy: UploadUppy = new Uppy<UploadMeta, UploadBody>({
+    id: `mavenapt-${kind.toLowerCase()}`,
+    autoProceed: false,
+    allowMultipleUploadBatches: true,
+    restrictions: { maxNumberOfFiles: 1 },
+  });
+
+  uppy.use(AwsS3, {
+    shouldUseMultipart: true,
+    limit: 4,
+    retryDelays: [0, 1000, 3000, 5000, 10000, 20000],
+    getChunkSize: (file) => partSizeFor(file.size),
+
+    createMultipartUpload: async (file) => {
+      try {
+        const session = await startSession({
+          videoId: Number(file.meta.videoId),
+          kind,
+          fileName: file.name ?? "upload",
+          contentType: file.type || "application/octet-stream",
+          size: file.size ?? 0,
+          partSize: partSizeFor(file.size ?? 0),
+        });
+        return { uploadId: String(session.uploadId), key: session.key };
+      } catch (err) {
+        throw asUppyError(err, "Could not start upload");
+      }
+    },
+
+    signPart: async (_file, { uploadId, partNumber, signal }) => {
+      try {
+        return { method: "PUT", url: await signPart(uploadId, partNumber, signal) };
+      } catch (err) {
+        throw asUppyError(err, "Could not sign upload part");
+      }
+    },
+
+    listParts: async (_file, { uploadId, signal }) => {
+      try {
+        const parts = await listParts(String(uploadId), signal);
+        return parts.map((p) => ({
+          PartNumber: p.partNumber,
+          Size: p.size,
+          ETag: p.eTag,
+        }));
+      } catch (err) {
+        throw asUppyError(err, "Could not list uploaded parts");
+      }
+    },
+
+    completeMultipartUpload: async (_file, { uploadId, signal }) => {
+      store().update(kind, { phase: "verifying", progress: 100 });
+      try {
+        const session = await completeSession(uploadId, signal);
+        completedSessions.set(kind, session);
+        return {};
+      } catch (err) {
+        throw asUppyError(err, "Upload could not be verified");
+      }
+    },
+
+    abortMultipartUpload: async (_file, { uploadId }) => {
+      if (!uploadId) return;
+      try {
+        await abortSession(uploadId);
+      } catch (err) {
+        logError("Abort failed", err);
+      }
+    },
+  });
+
+  uppy.on("upload-progress", (file, progress) => {
+    if (!file || !progress.bytesTotal) return;
+    const percent = Math.floor((progress.bytesUploaded / progress.bytesTotal) * 100);
+    // The last percent is reserved for server-side verification.
+    store().update(kind, { progress: Math.min(percent, 99) });
+  });
+
+  uppy.on("upload-success", () => {
+    const session = completedSessions.get(kind);
+    store().update(kind, { phase: "completed", progress: 100, error: null });
+    log(`${kind} upload completed`, session);
+    if (session) pending.get(kind)?.resolve(session);
+    pending.delete(kind);
+  });
+
+  uppy.on("upload-error", (_file, err) => {
+    const message = err?.message || "Upload failed";
+    store().update(kind, { phase: "error", error: message });
+    pending.get(kind)?.reject(new Error(message));
+    pending.delete(kind);
+  });
+
+  instances.set(kind, uppy);
+  return uppy;
+}
+
+/**
+ * Uploads `file` for the given video slot and resolves with the verified
+ * session. If an unfinished upload of the same file exists on the server, it
+ * resumes from the parts already stored.
+ */
+export async function startDirectUpload(
+  kind: UploadKind,
+  videoId: number,
+  file: File
+): Promise<UploadSession> {
+  const uppy = getUppy(kind);
+  uppy.cancelAll(); // one file per slot; a new file replaces the old one
+
+  if (kind === "SOURCE") {
+    if (localSourcePreviewUrl) URL.revokeObjectURL(localSourcePreviewUrl);
+    localSourcePreviewUrl = URL.createObjectURL(file);
+  }
+
+  const fileId = uppy.addFile({
+    name: file.name,
+    type: file.type,
+    data: file,
+    meta: { kind, videoId },
+  });
+
+  const resumable = await findResumableSession(kind, videoId, file);
+  if (resumable) {
+    // Makes Uppy call listParts and skip parts already in storage.
+    uppy.setFileState(fileId, {
+      s3Multipart: { uploadId: String(resumable.uploadId), key: resumable.key },
+    } as never);
+    log(`Resuming ${kind} upload ${resumable.uploadId}`);
+  }
+
+  store().update(kind, {
+    phase: "uploading",
+    fileName: file.name,
+    size: file.size,
+    progress: 0,
+    error: null,
+  });
+
+  const done = new Promise<UploadSession>((resolve, reject) => {
+    pending.set(kind, { resolve, reject });
+  });
+  uppy.upload().catch((err: unknown) => {
+    store().update(kind, {
+      phase: "error",
+      error: problemMessage(err, "Upload failed"),
+    });
+  });
+  return done;
+}
+
+async function findResumableSession(
+  kind: UploadKind,
+  videoId: number,
+  file: File
+): Promise<UploadSession | undefined> {
+  try {
+    const open = await listOpenSessions(videoId);
+    return open.find(
+      (s) =>
+        s.kind === kind &&
+        s.fileName === file.name &&
+        s.size === file.size &&
+        s.partSize === partSizeFor(file.size)
+    );
+  } catch (err) {
+    logError("Could not look up resumable uploads", err);
+    return undefined;
+  }
+}
+
+export function pauseOrResumeUpload(kind: UploadKind): void {
+  const uppy = instances.get(kind);
+  const file = uppy?.getFiles()[0];
+  if (!uppy || !file) return;
+  const paused = uppy.pauseResume(file.id);
+  store().update(kind, { phase: paused ? "paused" : "uploading" });
+}
+
+/** Retries a failed upload; already-stored parts are not re-sent. */
+export function retryUpload(kind: UploadKind): boolean {
+  const uppy = instances.get(kind);
+  const file = uppy?.getFiles()[0];
+  if (!uppy || !file) return false;
+  store().update(kind, { phase: "uploading", error: null });
+  uppy.retryUpload(file.id).catch(() => {
+    // upload-error already updated the store
+  });
+  return true;
+}
+
+export function cancelUpload(kind: UploadKind): void {
+  instances.get(kind)?.cancelAll();
+  pending.get(kind)?.reject(new Error("Upload cancelled"));
+  pending.delete(kind);
+  store().update(kind, { phase: "idle", progress: 0, error: null });
+}
+
+export function cancelAllUploads(): void {
+  (["SOURCE", "TRAILER", "POSTER"] as UploadKind[]).forEach(cancelUpload);
+  if (localSourcePreviewUrl) URL.revokeObjectURL(localSourcePreviewUrl);
+  localSourcePreviewUrl = null;
+}
+
+/** Object URL of the source file picked in this tab, for previews before upload finishes. */
+export function getLocalSourcePreviewUrl(): string | null {
+  return localSourcePreviewUrl;
+}
