@@ -1,0 +1,22 @@
+package com.mavenapt.jobs;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/**
+ * Enqueues recurring housekeeping. The dedupe key means that with several
+ * workers running, each run is still queued (and executed) only once.
+ */
+@Component
+@ConditionalOnProperty(name = "jobs.worker.enabled", havingValue = "true", matchIfMissing = true)
+public class JobScheduler {
+  @Autowired
+  private JobQueue jobQueue;
+
+  @Scheduled(cron = "${jobs.schedule.expireUploads:0 7 * * * *}")
+  void expireUploads() {
+    jobQueue.enqueue(JobType.EXPIRE_UPLOADS, null, null, "housekeeping:expire-uploads");
+  }
+}

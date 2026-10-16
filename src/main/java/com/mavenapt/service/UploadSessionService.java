@@ -10,6 +10,7 @@ import com.mavenapt.exception.ForbiddenException;
 import com.mavenapt.exception.InvalidRequestException;
 import com.mavenapt.exception.MediaProcessingException;
 import com.mavenapt.exception.ResourceNotFoundException;
+import com.mavenapt.jobs.TrailerPipeline;
 import com.mavenapt.repository.UploadRepository;
 import com.mavenapt.repository.VideoRepository;
 import com.mavenapt.service.MediaProbeService.VideoProbe;
@@ -86,7 +87,7 @@ public class UploadSessionService {
   private MediaProbeService mediaProbeService;
 
   @Autowired
-  private UploadService uploadService;
+  private TrailerPipeline trailerPipeline;
 
   /** Creates an empty video so details/poster/credits can be filled while the source uploads. */
   public T_VIDEO createDraft(Long userId) {
@@ -308,13 +309,8 @@ public class UploadSessionService {
         if (probe.durationSeconds() > MAX_TRAILER_SECONDS) {
           throw new InvalidRequestException("Trailer must be 30 seconds or shorter");
         }
-        video.setTrailerUrl(storage.reference(key));
-        video.setType("New Video");
-        video.setStatus(VideoStatus.UPLOADING);
-        touch(video, "Video uploaded for trailer");
-        videoRepository.save(video);
-        // Frame extraction runs in the background; progress via /api/upload/status.
-        uploadService.processUploadedTrailer(video.getId(), key);
+        // Frame extraction runs as a job; progress via /api/upload/status.
+        trailerPipeline.trailerUploaded(video, key, storage.reference(key));
       }
       case POSTER -> {
         String previous = video.getThumbnail();
