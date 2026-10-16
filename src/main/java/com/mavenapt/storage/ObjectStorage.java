@@ -4,6 +4,7 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Provider-neutral object storage (Cloudflare R2, AWS S3, MinIO...) split
@@ -29,6 +30,9 @@ public interface ObjectStorage {
 
   void deleteAll(List<String> keys);
 
+  /** What to persist for a key: its public URL, or the bare key if private. */
+  String reference(String key);
+
   /** Public URL of an object in a public area. */
   String publicUrl(String key);
 
@@ -44,4 +48,34 @@ public interface ObjectStorage {
    * not migrated are returned unchanged.
    */
   String readableUrl(String reference, Duration ttl);
+
+  /** Size and type of a stored object, or empty if it does not exist. */
+  Optional<ObjectInfo> head(String key);
+
+  // ---- Multipart uploads (browser uploads parts directly via signed URLs) ----
+
+  /** Starts a multipart upload and returns the storage upload id. */
+  String createMultipartUpload(String key, String contentType);
+
+  String presignUploadPart(
+    String key,
+    String uploadId,
+    int partNumber,
+    Duration ttl
+  );
+
+  /** Parts already stored, ordered by part number. */
+  List<UploadedPart> listParts(String key, String uploadId);
+
+  void completeMultipartUpload(
+    String key,
+    String uploadId,
+    List<UploadedPart> parts
+  );
+
+  void abortMultipartUpload(String key, String uploadId);
+
+  record ObjectInfo(long size, String contentType) {}
+
+  record UploadedPart(int partNumber, String eTag, long size) {}
 }

@@ -8,8 +8,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,15 +21,29 @@ import org.springframework.stereotype.Service;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListPartsRequest;
+import software.amazon.awssdk.services.s3.model.ListPartsResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.s3.model.Part;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
+import software.amazon.awssdk.services.s3.presigner.model.UploadPartPresignRequest;
 
 @Service
 public class S3CompatibleObjectStorage implements ObjectStorage {
@@ -162,7 +178,124 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
     return reference;
   }
 
-  private String reference(String key) {
+  @Override
+  public Optional<ObjectInfo> head(String key) {
+    try {
+      HeadObjectResponse response = s3Client.headObject(
+        HeadObjectRequest.builder().bucket(bucketFor(key)).key(key).build()
+      );
+      return Optional.of(
+        new ObjectInfo(response.contentLength(), response.contentType())
+      );
+    } catch (NoSuchKeyException e) {
+      return Optional.empty();
+    }
+  }
+
+  @Override
+  public String createMultipartUpload(String key, String contentType) {
+    return s3Client
+      .createMultipartUpload(
+        CreateMultipartUploadRequest
+          .builder()
+          .bucket(bucketFor(key))
+          .key(key)
+          .contentType(contentType)
+          .build()
+      )
+      .uploadId();
+  }
+
+  @Override
+  public String presignUploadPart(
+    String key,
+    String uploadId,
+    int partNumber,
+    Duration ttl
+  ) {
+    UploadPartPresignRequest request = UploadPartPresignRequest
+      .builder()
+      .signatureDuration(ttl)
+      .uploadPartRequest(
+        UploadPartRequest
+          .builder()
+          .bucket(bucketFor(key))
+          .key(key)
+          .uploadId(uploadId)
+          .partNumber(partNumber)
+          .build()
+      )
+      .build();
+    return s3Presigner.presignUploadPart(request).url().toString();
+  }
+
+  @Override
+  public List<UploadedPart> listParts(String key, String uploadId) {
+    List<UploadedPart> parts = new ArrayList<>();
+    Integer marker = null;
+    while (true) {
+      ListPartsResponse response = s3Client.listParts(
+        ListPartsRequest
+          .builder()
+          .bucket(bucketFor(key))
+          .key(key)
+          .uploadId(uploadId)
+          .partNumberMarker(marker)
+          .build()
+      );
+      for (Part part : response.parts()) {
+        parts.add(new UploadedPart(part.partNumber(), part.eTag(), part.size()));
+      }
+      if (!Boolean.TRUE.equals(response.isTruncated())) break;
+      marker = response.nextPartNumberMarker();
+    }
+    parts.sort(Comparator.comparingInt(UploadedPart::partNumber));
+    return parts;
+  }
+
+  @Override
+  public void completeMultipartUpload(
+    String key,
+    String uploadId,
+    List<UploadedPart> parts
+  ) {
+    List<CompletedPart> completed = parts
+      .stream()
+      .sorted(Comparator.comparingInt(UploadedPart::partNumber))
+      .map(
+        p -> CompletedPart.builder().partNumber(p.partNumber()).eTag(p.eTag()).build()
+      )
+      .collect(Collectors.toList());
+
+    s3Client.completeMultipartUpload(
+      CompleteMultipartUploadRequest
+        .builder()
+        .bucket(bucketFor(key))
+        .key(key)
+        .uploadId(uploadId)
+        .multipartUpload(CompletedMultipartUpload.builder().parts(completed).build())
+        .build()
+    );
+  }
+
+  @Override
+  public void abortMultipartUpload(String key, String uploadId) {
+    try {
+      s3Client.abortMultipartUpload(
+        AbortMultipartUploadRequest
+          .builder()
+          .bucket(bucketFor(key))
+          .key(key)
+          .uploadId(uploadId)
+          .build()
+      );
+    } catch (NoSuchUploadException e) {
+      log.info("Multipart upload {} for {} was already gone", uploadId, key);
+    }
+  }
+
+  @Override
+  public String reference(String key) {
     return StorageArea.ofKey(key).isPublic() ? publicUrl(key) : key;
   }
 
