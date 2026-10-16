@@ -6,8 +6,11 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +26,8 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
 @Service
 public class S3CompatibleObjectStorage implements ObjectStorage {
@@ -34,17 +39,23 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
   @Autowired
   private S3Client s3Client;
 
-  @Value("${storage.bucket}")
-  private String bucket;
+  @Autowired
+  private S3Presigner s3Presigner;
 
-  /** Public origin serving the bucket, e.g. https://media.mavenapt.com */
+  @Value("${storage.publicBucket}")
+  private String publicBucket;
+
+  @Value("${storage.privateBucket}")
+  private String privateBucket;
+
+  /** Origin serving the public bucket, e.g. https://media.mavenapt.com */
   @Value("${storage.publicBaseUrl}")
   private String publicBaseUrl;
 
   @Override
   public String putFile(String key, Path file, String contentType) {
     s3Client.putObject(putRequest(key, contentType), RequestBody.fromFile(file));
-    return publicUrl(key);
+    return reference(key);
   }
 
   @Override
@@ -58,14 +69,14 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
       putRequest(key, contentType),
       RequestBody.fromInputStream(in, contentLength)
     );
-    return publicUrl(key);
+    return reference(key);
   }
 
   @Override
   public void downloadTo(String key, Path target) {
     GetObjectRequest request = GetObjectRequest
       .builder()
-      .bucket(bucket)
+      .bucket(bucketFor(key))
       .key(key)
       .build();
     try (
@@ -82,55 +93,111 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
   public void deleteAll(List<String> keys) {
     if (keys == null || keys.isEmpty()) return;
 
-    for (int i = 0; i < keys.size(); i += MAX_KEYS_PER_DELETE) {
-      List<ObjectIdentifier> batch = new ArrayList<>();
-      for (String key : keys.subList(
-        i,
-        Math.min(i + MAX_KEYS_PER_DELETE, keys.size())
-      )) {
-        batch.add(ObjectIdentifier.builder().key(key).build());
-      }
+    Map<String, List<String>> keysByBucket = keys
+      .stream()
+      .collect(Collectors.groupingBy(this::bucketFor));
 
-      DeleteObjectsResponse response = s3Client.deleteObjects(
-        DeleteObjectsRequest
-          .builder()
-          .bucket(bucket)
-          .delete(Delete.builder().objects(batch).quiet(true).build())
-          .build()
-      );
-      if (response.hasErrors() && !response.errors().isEmpty()) {
-        log.warn(
-          "Failed to delete {} of {} objects, first error: {}",
-          response.errors().size(),
-          batch.size(),
-          response.errors().get(0)
-        );
+    keysByBucket.forEach(
+      (bucket, bucketKeys) -> {
+        for (int i = 0; i < bucketKeys.size(); i += MAX_KEYS_PER_DELETE) {
+          deleteBatch(
+            bucket,
+            bucketKeys.subList(
+              i,
+              Math.min(i + MAX_KEYS_PER_DELETE, bucketKeys.size())
+            )
+          );
+        }
       }
-    }
+    );
   }
 
   @Override
   public String publicUrl(String key) {
+    if (!StorageArea.ofKey(key).isPublic()) {
+      throw new IllegalArgumentException(
+        "Private object has no public URL: " + key
+      );
+    }
     return baseUrl() + "/" + key;
   }
 
   @Override
-  public String keyFromUrl(String url) {
+  public String presignGet(String key, Duration ttl) {
+    GetObjectPresignRequest request = GetObjectPresignRequest
+      .builder()
+      .signatureDuration(ttl)
+      .getObjectRequest(
+        GetObjectRequest.builder().bucket(bucketFor(key)).key(key).build()
+      )
+      .build();
+    return s3Presigner.presignGetObject(request).url().toString();
+  }
+
+  @Override
+  public String keyFromReference(String reference) {
     String prefix = baseUrl() + "/";
-    if (url == null || !url.startsWith(prefix)) {
-      throw new MediaProcessingException(
-        "Object is not in the configured storage (" +
-        url +
-        "); migrate it to R2 first"
+    if (reference != null && reference.startsWith(prefix)) {
+      return reference.substring(prefix.length());
+    }
+    if (StorageArea.isKnownKey(reference)) {
+      return reference;
+    }
+    throw new MediaProcessingException(
+      "Object is not in the configured storage (" +
+      reference +
+      "); migrate it to R2 first"
+    );
+  }
+
+  @Override
+  public String readableUrl(String reference, Duration ttl) {
+    if (reference == null || reference.isBlank()) return reference;
+    if (StorageArea.isKnownKey(reference)) {
+      return StorageArea.ofKey(reference).isPublic()
+        ? publicUrl(reference)
+        : presignGet(reference, ttl);
+    }
+    // Public R2 URL, or a legacy S3 URL that has not been migrated yet.
+    return reference;
+  }
+
+  private String reference(String key) {
+    return StorageArea.ofKey(key).isPublic() ? publicUrl(key) : key;
+  }
+
+  private String bucketFor(String key) {
+    return StorageArea.ofKey(key).isPublic() ? publicBucket : privateBucket;
+  }
+
+  private void deleteBatch(String bucket, List<String> keys) {
+    List<ObjectIdentifier> objects = new ArrayList<>();
+    for (String key : keys) {
+      objects.add(ObjectIdentifier.builder().key(key).build());
+    }
+
+    DeleteObjectsResponse response = s3Client.deleteObjects(
+      DeleteObjectsRequest
+        .builder()
+        .bucket(bucket)
+        .delete(Delete.builder().objects(objects).quiet(true).build())
+        .build()
+    );
+    if (response.hasErrors() && !response.errors().isEmpty()) {
+      log.warn(
+        "Failed to delete {} of {} objects in {}, first error: {}",
+        response.errors().size(),
+        objects.size(),
+        bucket,
+        response.errors().get(0)
       );
     }
-    return url.substring(prefix.length());
   }
 
   private PutObjectRequest putRequest(String key, String contentType) {
     return PutObjectRequest
       .builder()
-      .bucket(bucket)
+      .bucket(bucketFor(key))
       .key(key)
       .contentType(contentType)
       .build();
