@@ -10,6 +10,11 @@ public enum JobType {
   CUT_CLIP(JobLane.MEDIA, 3),
   /** Extract trailer frames, upload them and record them. */
   EXTRACT_FRAMES(JobLane.MEDIA, 3),
+  /**
+   * Admin approval: metadata, contract deployment, minting, cleanup, publish.
+   * Chain lane, so blockchain transactions from the platform wallet never overlap.
+   */
+  PUBLISH_VIDEO(JobLane.CHAIN, 5),
   /** Close upload sessions whose 7-day window has passed. */
   EXPIRE_UPLOADS(JobLane.HOUSEKEEPING, 1);
 
