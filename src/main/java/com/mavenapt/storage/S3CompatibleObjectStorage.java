@@ -33,6 +33,8 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ListPartsRequest;
 import software.amazon.awssdk.services.s3.model.ListPartsResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -40,6 +42,7 @@ import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.Part;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
@@ -126,6 +129,33 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
         }
       }
     );
+  }
+
+  @Override
+  public int deletePrefix(String prefix) {
+    if (prefix == null || !prefix.matches("[a-z]+/[A-Za-z0-9._-]+/")) {
+      throw new IllegalArgumentException("Refusing to delete prefix: " + prefix);
+    }
+    String bucket = bucketFor(prefix);
+    int deleted = 0;
+    String token = null;
+    do {
+      ListObjectsV2Response page = s3Client.listObjectsV2(
+        ListObjectsV2Request
+          .builder()
+          .bucket(bucket)
+          .prefix(prefix)
+          .continuationToken(token)
+          .build()
+      );
+      List<String> keys = page.contents().stream().map(S3Object::key).toList();
+      if (!keys.isEmpty()) {
+        deleteBatch(bucket, keys);
+        deleted += keys.size();
+      }
+      token = Boolean.TRUE.equals(page.isTruncated()) ? page.nextContinuationToken() : null;
+    } while (token != null);
+    return deleted;
   }
 
   @Override
