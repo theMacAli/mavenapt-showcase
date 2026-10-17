@@ -201,6 +201,7 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
           .bucket(bucketFor(key))
           .key(key)
           .contentType(contentType)
+          .cacheControl(StorageArea.ofKey(key).cacheControl())
           .build()
       )
       .uploadId();
@@ -296,7 +297,10 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
 
   @Override
   public String reference(String key) {
-    return StorageArea.ofKey(key).isPublic() ? publicUrl(key) : key;
+    // Bare keys for public objects too: URLs are built when serving
+    // (PublicMediaUrls), so the media domain can change without a migration.
+    StorageArea.ofKey(key);
+    return key;
   }
 
   private String bucketFor(String key) {
@@ -333,6 +337,7 @@ public class S3CompatibleObjectStorage implements ObjectStorage {
       .bucket(bucketFor(key))
       .key(key)
       .contentType(contentType)
+      .cacheControl(StorageArea.ofKey(key).cacheControl())
       .build();
   }
 
