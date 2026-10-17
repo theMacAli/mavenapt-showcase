@@ -19,4 +19,9 @@ public class JobScheduler {
   void expireUploads() {
     jobQueue.enqueue(JobType.EXPIRE_UPLOADS, null, null, "housekeeping:expire-uploads");
   }
+
+  @Scheduled(cron = "${jobs.schedule.syncLazyMints:0 */5 * * * *}")
+  void syncLazyMints() {
+    jobQueue.enqueue(JobType.SYNC_LAZY_MINTS, null, null, "housekeeping:sync-lazy-mints");
+  }
 }
