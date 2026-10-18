@@ -6,6 +6,7 @@ import com.mavenapt.dto.UploadStatus;
 import com.mavenapt.dto.VideoStatus;
 import com.mavenapt.entity.T_UPLOAD;
 import com.mavenapt.entity.T_VIDEO;
+import com.mavenapt.exception.ConflictException;
 import com.mavenapt.exception.ForbiddenException;
 import com.mavenapt.exception.InvalidRequestException;
 import com.mavenapt.exception.MediaProcessingException;
@@ -105,7 +106,12 @@ public class UploadSessionService {
     if (request == null || request.kind() == null) {
       throw new InvalidRequestException("kind is required");
     }
-    videoOwnershipService.requireOwnedVideo(request.videoId(), userId);
+    T_VIDEO video = videoOwnershipService.requireOwnedVideo(request.videoId(), userId);
+    UploadService.requireEditable(video);
+    // One draft is one film: its source can be retried or the draft deleted, never replaced.
+    if (request.kind() == UploadKind.SOURCE && video.getUrl() != null) {
+      throw new ConflictException("This draft's video is already uploaded");
+    }
 
     long size = request.size() != null ? request.size() : 0;
     long partSize = request.partSize() != null ? request.partSize() : 0;
@@ -193,6 +199,8 @@ public class UploadSessionService {
     List<Integer> partNumbers
   ) {
     T_UPLOAD upload = requireActive(userId, uploadId);
+    // Activity marker: unfinished drafts with no recent activity are cleaned up.
+    uploadRepository.touch(upload.getId(), LocalDateTime.now());
     if (partNumbers == null || partNumbers.isEmpty()) {
       throw new InvalidRequestException("partNumbers is required");
     }
@@ -342,6 +350,7 @@ public class UploadSessionService {
     video.setAspect_ratio(String.format("%.2f", (double) probe.width() / probe.height()));
     video.setCodec(probe.codec());
     video.setFrame_rate(probe.frameRate());
+    video.setFrameRateFraction(probe.frameRateFraction());
     video.setBitrate(probe.bitrate());
     video.setFormatBitrate(probe.formatBitrate());
     video.setEncoder(probe.encoder());
