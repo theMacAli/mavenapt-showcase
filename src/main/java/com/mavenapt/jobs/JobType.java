@@ -6,12 +6,12 @@ package com.mavenapt.jobs;
  * job is marked DEAD.
  */
 public enum JobType {
-  /** Cut the chosen trailer clip from the private source video. */
+  /** Cut the chosen trailer clip from the private source video, then queue its frames. */
   CUT_CLIP(JobLane.MEDIA, 3),
-  /** Extract trailer frames, upload them and record them. */
+  /** Extract a range of the source film as frames numbered by source frame index. */
   EXTRACT_FRAMES(JobLane.MEDIA, 3),
   /**
-   * Admin approval: metadata, contract deployment, minting, cleanup, publish.
+   * Admin approval of a drop: metadata, contract (first drop only), cleanup, publish.
    * Chain lane, so blockchain transactions from the platform wallet never overlap.
    */
   PUBLISH_VIDEO(JobLane.CHAIN, 5),
