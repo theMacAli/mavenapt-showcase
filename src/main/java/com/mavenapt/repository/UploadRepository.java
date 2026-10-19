@@ -39,6 +39,18 @@ public interface UploadRepository extends JpaRepository<T_UPLOAD, Long> {
     LocalDateTime after
   );
 
+  /**
+   * Marks a discarded draft's open uploads ABORTED. A bulk update (no version
+   * check), so it can't conflict with the browser aborting the same session.
+   */
+  @Modifying
+  @Transactional
+  @Query(
+    "UPDATE T_UPLOAD u SET u.status = com.mavenapt.dto.UploadStatus.ABORTED, u.failureReason = :reason, u.updatedAt = :now " +
+    "WHERE u.videoId = :videoId AND u.status = com.mavenapt.dto.UploadStatus.INITIATED"
+  )
+  int abortOpen(@Param("videoId") Long videoId, @Param("reason") String reason, @Param("now") LocalDateTime now);
+
   @Modifying
   @Transactional
   @Query("UPDATE T_UPLOAD u SET u.updatedAt = :now WHERE u.id = :id")

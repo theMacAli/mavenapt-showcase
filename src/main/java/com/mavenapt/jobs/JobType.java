@@ -8,6 +8,8 @@ package com.mavenapt.jobs;
 public enum JobType {
   /** Cut the chosen trailer clip from the private source video. */
   CUT_CLIP(JobLane.MEDIA, 3),
+  /** Thumbnails across the whole film for the scene picker's timeline (one sprite). */
+  TIMELINE_THUMBS(JobLane.MEDIA, 3),
   /** Extract a range of the source film as frames numbered by source frame index. */
   EXTRACT_FRAMES(JobLane.MEDIA, 3),
   /**

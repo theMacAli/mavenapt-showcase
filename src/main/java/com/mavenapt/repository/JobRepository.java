@@ -17,6 +17,8 @@ public interface JobRepository extends JpaRepository<T_JOB, Long> {
     Collection<JobStatus> statuses
   );
 
+  boolean existsByDedupeKeyAndStatusIn(String dedupeKey, Collection<JobStatus> statuses);
+
   List<T_JOB> findByVideoIdOrderByIdDesc(Long videoId);
 
   List<T_JOB> findByOrderByIdDesc(Pageable pageable);
