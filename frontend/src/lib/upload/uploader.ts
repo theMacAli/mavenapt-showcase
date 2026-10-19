@@ -43,9 +43,6 @@ const pending = new Map<
 // server so the upload can resume instead of starting over.
 const cancelledUploadIds = new Set<string>();
 
-// Local preview of a source file while it uploads (lost on reload).
-let localSourcePreview: { videoId: number; url: string } | null = null;
-
 /**
  * Re-throws an API error in the shape Uppy's retry logic understands:
  * network failures and 5xx are retried; 4xx (validation) are not.
@@ -198,28 +195,7 @@ export async function startDirectUpload(
   // One file per slot. This only clears the local Uppy state: the server
   // resumes the open session if this is the same file, or replaces it if not.
   uppy.cancelAll();
-
-  if (kind === "SOURCE") {
-    if (localSourcePreview) URL.revokeObjectURL(localSourcePreview.url);
-    localSourcePreview = { videoId, url: URL.createObjectURL(file) };
-  }
-
-  const fileId = uppy.addFile({
-    name: file.name,
-    type: file.type,
-    data: file,
-    meta: { kind, videoId },
-  });
-
-  const resumable = await findResumableSession(kind, videoId, file);
-  if (resumable) {
-    // Makes Uppy call listParts and skip parts already in storage.
-    uppy.setFileState(fileId, {
-      s3Multipart: { uploadId: String(resumable.uploadId), key: resumable.key },
-    } as never);
-    log(`Resuming ${kind} upload ${resumable.uploadId}`);
-  }
-
+  // Mark the slot busy right away, so pages never see this draft without its upload.
   store().update(kind, {
     phase: "uploading",
     videoId,
@@ -229,6 +205,38 @@ export async function startDirectUpload(
     error: null,
     retryWhenOnline: false,
   });
+
+  try {
+    const fileId = uppy.addFile({
+      name: file.name,
+      type: file.type,
+      data: file,
+      meta: { kind, videoId },
+    });
+
+    const resumable = await findResumableSession(kind, videoId, file);
+    if (resumable) {
+      // Makes Uppy call listParts and skip parts already in storage.
+      uppy.setFileState(fileId, {
+        s3Multipart: { uploadId: String(resumable.uploadId), key: resumable.key },
+      } as never);
+      log(`Resuming ${kind} upload ${resumable.uploadId}`);
+    }
+  } catch (err) {
+    // Nothing started (e.g. Uppy refused the file): free the slot, or it stays
+    // "uploading" for ever and closing the tab would discard the draft.
+    uppy.cancelAll();
+    store().update(kind, {
+      phase: "idle",
+      videoId: null,
+      fileName: null,
+      size: 0,
+      progress: 0,
+      error: null,
+      retryWhenOnline: false,
+    });
+    throw err;
+  }
 
   const done = new Promise<UploadSession>((resolve, reject) => {
     pending.set(kind, { resolve, reject });
@@ -294,13 +302,17 @@ export function retryUploadsAfterReconnect(): void {
   });
 }
 
-export function cancelUpload(kind: UploadKind): void {
+/**
+ * Stops the slot's upload. With `abortOnServer` (default) the server session
+ * is aborted too; pass false when the server already did it (draft deleted).
+ */
+export function cancelUpload(kind: UploadKind, { abortOnServer = true } = {}): void {
   const uppy = instances.get(kind);
   for (const file of uppy?.getFiles() ?? []) {
     // Set by the S3 plugin once the server session exists (not in Uppy's types).
     const uploadId = (file as { s3Multipart?: { uploadId?: string } })
       .s3Multipart?.uploadId;
-    if (uploadId) cancelledUploadIds.add(uploadId);
+    if (uploadId && abortOnServer) cancelledUploadIds.add(uploadId);
   }
   uppy?.cancelAll();
   pending.get(kind)?.reject(new Error("Upload cancelled"));
@@ -314,13 +326,5 @@ export function cancelUpload(kind: UploadKind): void {
     error: null,
     retryWhenOnline: false,
   });
-  if (kind === "SOURCE" && localSourcePreview) {
-    URL.revokeObjectURL(localSourcePreview.url);
-    localSourcePreview = null;
-  }
 }
 
-/** Object URL of the source file picked in this tab for the draft, before its upload finishes. */
-export function getLocalSourcePreviewUrl(videoId: number): string | null {
-  return localSourcePreview?.videoId === videoId ? localSourcePreview.url : null;
-}
