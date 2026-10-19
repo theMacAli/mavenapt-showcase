@@ -308,11 +308,20 @@ public class UploadSessionService {
       case SOURCE -> {
         VideoProbe probe = probeVideo(key);
         String previous = video.getUrl();
+        String previousTimeline = video.getTimelineSprite();
         applySourceMetadata(video, upload, probe);
         video.setUrl(storage.reference(key));
+        // The old timeline shows the old film; the new one is generated below.
+        video.setTimelineSprite(null);
+        video.setTimelineThumbs(null);
+        video.setTimelineColumns(null);
+        video.setTimelineTileWidth(null);
+        video.setTimelineTileHeight(null);
         touch(video, "Source video uploaded");
         videoRepository.save(video);
         deleteReplacedObject(previous, key);
+        deleteReplacedObject(previousTimeline, key);
+        mediaPipeline.sourceUploaded(video);
       }
       case TRAILER -> {
         VideoProbe probe = probeVideo(key);
