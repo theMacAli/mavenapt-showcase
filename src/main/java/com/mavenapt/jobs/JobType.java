@@ -15,6 +15,13 @@ public enum JobType {
    * Chain lane, so blockchain transactions from the platform wallet never overlap.
    */
   PUBLISH_VIDEO(JobLane.CHAIN, 5),
+  /**
+   * Verify a lazy-mint purchase from its tx hash (retries while pending).
+   * Read-only, so it runs in the housekeeping lane, not behind publishing.
+   */
+  CONFIRM_REDEEM(JobLane.HOUSEKEEPING, 8),
+  /** Reconcile frames whose voucher expired without a confirmed purchase. */
+  SYNC_LAZY_MINTS(JobLane.HOUSEKEEPING, 1),
   /** Close upload sessions whose 7-day window has passed. */
   EXPIRE_UPLOADS(JobLane.HOUSEKEEPING, 1);
 
