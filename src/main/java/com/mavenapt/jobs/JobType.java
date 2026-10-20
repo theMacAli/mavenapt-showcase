@@ -22,6 +22,8 @@ public enum JobType {
   CONFIRM_REDEEM(JobLane.HOUSEKEEPING, 8),
   /** Reconcile frames whose voucher expired without a confirmed purchase. */
   SYNC_LAZY_MINTS(JobLane.HOUSEKEEPING, 1),
+  /** Delete storage objects nothing references any more (replaced trailers, frames). */
+  DELETE_STORAGE(JobLane.HOUSEKEEPING, 5),
   /** Close upload sessions whose 7-day window has passed. */
   EXPIRE_UPLOADS(JobLane.HOUSEKEEPING, 1);
 

@@ -30,6 +30,13 @@ public interface ObjectStorage {
 
   void deleteAll(List<String> keys);
 
+  /**
+   * Deletes every object under a folder such as {@code frames/<folder>/}.
+   * Refuses prefixes shallower than area/folder/ so a bug cannot wipe a whole
+   * area. Returns the number of objects deleted.
+   */
+  int deletePrefix(String prefix);
+
   /** What to persist for a key (the key itself; see the class comment). */
   String reference(String key);
 
