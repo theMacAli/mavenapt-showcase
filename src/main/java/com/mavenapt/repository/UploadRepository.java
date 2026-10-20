@@ -3,6 +3,7 @@ package com.mavenapt.repository;
 import com.mavenapt.dto.UploadKind;
 import com.mavenapt.dto.UploadStatus;
 import com.mavenapt.entity.T_UPLOAD;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
@@ -21,4 +22,9 @@ public interface UploadRepository extends JpaRepository<T_UPLOAD, Long> {
   );
 
   long countByUserIdAndStatus(Long userId, UploadStatus status);
+
+  List<T_UPLOAD> findTop200ByStatusAndExpiresAtBefore(
+    UploadStatus status,
+    LocalDateTime before
+  );
 }
