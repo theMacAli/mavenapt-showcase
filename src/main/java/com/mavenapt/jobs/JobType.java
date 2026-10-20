@@ -6,7 +6,7 @@ package com.mavenapt.jobs;
  * job is marked DEAD.
  */
 public enum JobType {
-  /** Cut the chosen trailer clip from the private source video, then queue its frames. */
+  /** Cut the chosen trailer clip from the private source video. */
   CUT_CLIP(JobLane.MEDIA, 3),
   /** Extract a range of the source film as frames numbered by source frame index. */
   EXTRACT_FRAMES(JobLane.MEDIA, 3),
@@ -25,7 +25,9 @@ public enum JobType {
   /** Delete storage objects nothing references any more (replaced trailers, frames). */
   DELETE_STORAGE(JobLane.HOUSEKEEPING, 5),
   /** Close upload sessions whose 7-day window has passed. */
-  EXPIRE_UPLOADS(JobLane.HOUSEKEEPING, 1);
+  EXPIRE_UPLOADS(JobLane.HOUSEKEEPING, 1),
+  /** Discard drafts whose source upload never finished and went quiet (tab closed, browser gone). */
+  DISCARD_ABANDONED_DRAFTS(JobLane.HOUSEKEEPING, 1);
 
   private final JobLane lane;
   private final int maxAttempts;

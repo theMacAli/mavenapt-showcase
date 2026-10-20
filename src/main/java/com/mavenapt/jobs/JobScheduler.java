@@ -20,6 +20,11 @@ public class JobScheduler {
     jobQueue.enqueue(JobType.EXPIRE_UPLOADS, null, null, "housekeeping:expire-uploads");
   }
 
+  @Scheduled(cron = "${jobs.schedule.discardAbandonedDrafts:0 */10 * * * *}")
+  void discardAbandonedDrafts() {
+    jobQueue.enqueue(JobType.DISCARD_ABANDONED_DRAFTS, null, null, "housekeeping:discard-abandoned-drafts");
+  }
+
   @Scheduled(cron = "${jobs.schedule.syncLazyMints:0 */5 * * * *}")
   void syncLazyMints() {
     jobQueue.enqueue(JobType.SYNC_LAZY_MINTS, null, null, "housekeeping:sync-lazy-mints");
