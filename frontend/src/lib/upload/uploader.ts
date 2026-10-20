@@ -36,6 +36,11 @@ const pending = new Map<
   { resolve: (s: UploadSession) => void; reject: (e: Error) => void }
 >();
 
+// Server sessions the user explicitly cancelled. Uppy also "aborts" after any
+// failed request (including a failed completion); those must stay open on the
+// server so the upload can resume instead of starting over.
+const cancelledUploadIds = new Set<string>();
+
 // Local preview of the source file while it is still uploading (lost on reload).
 let localSourcePreviewUrl: string | null = null;
 
@@ -125,6 +130,10 @@ function getUppy(kind: UploadKind): UploadUppy {
 
     abortMultipartUpload: async (_file, { uploadId }) => {
       if (!uploadId) return;
+      if (!cancelledUploadIds.delete(uploadId)) {
+        log(`Keeping ${kind} upload ${uploadId} open so it can resume`);
+        return;
+      }
       try {
         await abortSession(uploadId);
       } catch (err) {
@@ -170,7 +179,9 @@ export async function startDirectUpload(
   file: File
 ): Promise<UploadSession> {
   const uppy = getUppy(kind);
-  uppy.cancelAll(); // one file per slot; a new file replaces the old one
+  // One file per slot. This only clears the local Uppy state: the server
+  // resumes the open session if this is the same file, or replaces it if not.
+  uppy.cancelAll();
 
   if (kind === "SOURCE") {
     if (localSourcePreviewUrl) URL.revokeObjectURL(localSourcePreviewUrl);
@@ -254,7 +265,14 @@ export function retryUpload(kind: UploadKind): boolean {
 }
 
 export function cancelUpload(kind: UploadKind): void {
-  instances.get(kind)?.cancelAll();
+  const uppy = instances.get(kind);
+  for (const file of uppy?.getFiles() ?? []) {
+    // Set by the S3 plugin once the server session exists (not in Uppy's types).
+    const uploadId = (file as { s3Multipart?: { uploadId?: string } })
+      .s3Multipart?.uploadId;
+    if (uploadId) cancelledUploadIds.add(uploadId);
+  }
+  uppy?.cancelAll();
   pending.get(kind)?.reject(new Error("Upload cancelled"));
   pending.delete(kind);
   store().update(kind, { phase: "idle", progress: 0, error: null });
