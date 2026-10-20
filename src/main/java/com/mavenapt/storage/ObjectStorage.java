@@ -11,10 +11,10 @@ import java.util.Optional;
  * into a public and a private bucket; the bucket is chosen from the key's
  * {@link StorageArea}.
  *
- * <p>Write methods return a <em>reference</em> to persist: the public URL for
- * public areas, or the bare key (e.g. {@code videos/uuid.mp4}) for private
- * ones. Use {@link #readableUrl} to turn any reference into something a
- * client can load.
+ * <p>Write methods return a <em>reference</em> to persist: the bare key (e.g.
+ * {@code posters/uuid.jpg} or {@code videos/uuid.mp4}). Public references are
+ * turned into URLs when sent to clients ({@link PublicMediaUrls}); private ones
+ * become signed URLs through {@link #readableUrl}.
  */
 public interface ObjectStorage {
   String putFile(String key, Path file, String contentType);
@@ -30,7 +30,7 @@ public interface ObjectStorage {
 
   void deleteAll(List<String> keys);
 
-  /** What to persist for a key: its public URL, or the bare key if private. */
+  /** What to persist for a key (the key itself; see the class comment). */
   String reference(String key);
 
   /** Public URL of an object in a public area. */
