@@ -20,9 +20,11 @@ import {
 // Browser-direct, resumable uploads to object storage.
 //
 // One Uppy instance per upload slot (source video, trailer, poster), kept at
-// module scope so an upload keeps running while the user moves between
-// wizard steps. Parts go straight to storage through signed URLs; the backend
-// only signs parts and verifies the assembled file.
+// module scope so an upload keeps running while the user moves around the
+// app. Parts go straight to storage through signed URLs; the backend only
+// signs parts and verifies the assembled file. The file stays in memory for
+// the life of the tab, so a failed upload (dropped connection) is retried
+// from the parts already stored without picking the file again.
 
 type UploadMeta = { kind: UploadKind; videoId: number };
 type UploadBody = Record<string, never>;
@@ -41,8 +43,8 @@ const pending = new Map<
 // server so the upload can resume instead of starting over.
 const cancelledUploadIds = new Set<string>();
 
-// Local preview of the source file while it is still uploading (lost on reload).
-let localSourcePreviewUrl: string | null = null;
+// Local preview of a source file while it uploads (lost on reload).
+let localSourcePreview: { videoId: number; url: string } | null = null;
 
 /**
  * Re-throws an API error in the shape Uppy's retry logic understands:
@@ -57,6 +59,14 @@ function asUppyError(err: unknown, fallback: string): Error {
   // Uppy retries a bare 400; ours are deterministic rejections, so report 422.
   wrapped.source = { status: status === 400 ? 422 : status };
   return wrapped;
+}
+
+/** No HTTP status (or a gateway error) means the request never got a real answer. */
+function isNetworkFailure(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return true;
+  const e = err as { source?: { status?: number }; request?: { status?: number } };
+  const status = e?.source?.status ?? e?.request?.status ?? 0;
+  return status === 0 || status === 502 || status === 503 || status === 504;
 }
 
 function store() {
@@ -151,17 +161,23 @@ function getUppy(kind: UploadKind): UploadUppy {
 
   uppy.on("upload-success", () => {
     const session = completedSessions.get(kind);
-    store().update(kind, { phase: "completed", progress: 100, error: null });
+    store().update(kind, { phase: "completed", progress: 100, error: null, retryWhenOnline: false });
     log(`${kind} upload completed`, session);
     if (session) pending.get(kind)?.resolve(session);
     pending.delete(kind);
   });
 
   uppy.on("upload-error", (_file, err) => {
-    const message = err?.message || "Upload failed";
-    store().update(kind, { phase: "error", error: message });
-    pending.get(kind)?.reject(new Error(message));
-    pending.delete(kind);
+    const network = isNetworkFailure(err);
+    const message = network
+      ? "Connection lost. The upload continues when you are back online."
+      : err?.message || "Upload failed";
+    store().update(kind, { phase: "error", error: message, retryWhenOnline: network });
+    // Network failures keep the promise pending: the upload is retried.
+    if (!network) {
+      pending.get(kind)?.reject(new Error(message));
+      pending.delete(kind);
+    }
   });
 
   instances.set(kind, uppy);
@@ -169,7 +185,7 @@ function getUppy(kind: UploadKind): UploadUppy {
 }
 
 /**
- * Uploads `file` for the given video slot and resolves with the verified
+ * Uploads `file` for the given draft slot and resolves with the verified
  * session. If an unfinished upload of the same file exists on the server, it
  * resumes from the parts already stored.
  */
@@ -184,8 +200,8 @@ export async function startDirectUpload(
   uppy.cancelAll();
 
   if (kind === "SOURCE") {
-    if (localSourcePreviewUrl) URL.revokeObjectURL(localSourcePreviewUrl);
-    localSourcePreviewUrl = URL.createObjectURL(file);
+    if (localSourcePreview) URL.revokeObjectURL(localSourcePreview.url);
+    localSourcePreview = { videoId, url: URL.createObjectURL(file) };
   }
 
   const fileId = uppy.addFile({
@@ -206,10 +222,12 @@ export async function startDirectUpload(
 
   store().update(kind, {
     phase: "uploading",
+    videoId,
     fileName: file.name,
     size: file.size,
     progress: 0,
     error: null,
+    retryWhenOnline: false,
   });
 
   const done = new Promise<UploadSession>((resolve, reject) => {
@@ -219,6 +237,7 @@ export async function startDirectUpload(
     store().update(kind, {
       phase: "error",
       error: problemMessage(err, "Upload failed"),
+      retryWhenOnline: isNetworkFailure(err),
     });
   });
   return done;
@@ -252,16 +271,27 @@ export function pauseOrResumeUpload(kind: UploadKind): void {
   store().update(kind, { phase: paused ? "paused" : "uploading" });
 }
 
-/** Retries a failed upload; already-stored parts are not re-sent. */
+/** Retries a failed upload from the parts already stored. */
 export function retryUpload(kind: UploadKind): boolean {
   const uppy = instances.get(kind);
   const file = uppy?.getFiles()[0];
   if (!uppy || !file) return false;
-  store().update(kind, { phase: "uploading", error: null });
+  store().update(kind, { phase: "uploading", error: null, retryWhenOnline: false });
   uppy.retryUpload(file.id).catch(() => {
     // upload-error already updated the store
   });
   return true;
+}
+
+/** Retries every upload that failed because the connection dropped. */
+export function retryUploadsAfterReconnect(): void {
+  const { uploads } = store();
+  (Object.keys(uploads) as UploadKind[]).forEach((kind) => {
+    if (uploads[kind].phase === "error" && uploads[kind].retryWhenOnline) {
+      log(`Back online: retrying ${kind} upload`);
+      retryUpload(kind);
+    }
+  });
 }
 
 export function cancelUpload(kind: UploadKind): void {
@@ -275,16 +305,22 @@ export function cancelUpload(kind: UploadKind): void {
   uppy?.cancelAll();
   pending.get(kind)?.reject(new Error("Upload cancelled"));
   pending.delete(kind);
-  store().update(kind, { phase: "idle", progress: 0, error: null });
+  store().update(kind, {
+    phase: "idle",
+    videoId: null,
+    fileName: null,
+    size: 0,
+    progress: 0,
+    error: null,
+    retryWhenOnline: false,
+  });
+  if (kind === "SOURCE" && localSourcePreview) {
+    URL.revokeObjectURL(localSourcePreview.url);
+    localSourcePreview = null;
+  }
 }
 
-export function cancelAllUploads(): void {
-  (["SOURCE", "TRAILER", "POSTER"] as UploadKind[]).forEach(cancelUpload);
-  if (localSourcePreviewUrl) URL.revokeObjectURL(localSourcePreviewUrl);
-  localSourcePreviewUrl = null;
-}
-
-/** Object URL of the source file picked in this tab, for previews before upload finishes. */
-export function getLocalSourcePreviewUrl(): string | null {
-  return localSourcePreviewUrl;
+/** Object URL of the source file picked in this tab for the draft, before its upload finishes. */
+export function getLocalSourcePreviewUrl(videoId: number): string | null {
+  return localSourcePreview?.videoId === videoId ? localSourcePreview.url : null;
 }
