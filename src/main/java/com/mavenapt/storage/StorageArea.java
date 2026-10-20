@@ -9,6 +9,8 @@ import static com.mavenapt.storage.CacheControls.IMMUTABLE;
  */
 public enum StorageArea {
   VIDEOS("videos", false, null),
+  // Encrypted HLS renditions of a film: streams/<streamToken>/<rendition>/...
+  STREAMS("streams", false, null),
   TRAILERS("trailers", true, IMMUTABLE),
   POSTERS("posters", true, IMMUTABLE),
   AVATARS("avatars", true, IMMUTABLE),

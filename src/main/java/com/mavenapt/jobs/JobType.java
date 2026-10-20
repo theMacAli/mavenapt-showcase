@@ -12,6 +12,8 @@ public enum JobType {
   TIMELINE_THUMBS(JobLane.MEDIA, 3),
   /** Extract a range of the source film as frames numbered by source frame index. */
   EXTRACT_FRAMES(JobLane.MEDIA, 3),
+  /** Encode the source film into the encrypted HLS ladder that holders stream. */
+  TRANSCODE(JobLane.TRANSCODE, 3),
   /**
    * Admin approval of a drop: metadata, contract (first drop only), cleanup, publish.
    * Chain lane, so blockchain transactions from the platform wallet never overlap.
@@ -26,6 +28,8 @@ public enum JobType {
   SYNC_LAZY_MINTS(JobLane.HOUSEKEEPING, 1),
   /** Delete storage objects nothing references any more (replaced trailers, frames). */
   DELETE_STORAGE(JobLane.HOUSEKEEPING, 5),
+  /** Delete playback sessions past their retention (they are the access log). */
+  PURGE_PLAYBACK_SESSIONS(JobLane.HOUSEKEEPING, 1),
   /** Close upload sessions whose 7-day window has passed. */
   EXPIRE_UPLOADS(JobLane.HOUSEKEEPING, 1),
   /** Discard drafts whose source upload never finished and went quiet (tab closed, browser gone). */
