@@ -10,7 +10,7 @@ import com.mavenapt.exception.ForbiddenException;
 import com.mavenapt.exception.InvalidRequestException;
 import com.mavenapt.exception.MediaProcessingException;
 import com.mavenapt.exception.ResourceNotFoundException;
-import com.mavenapt.jobs.TrailerPipeline;
+import com.mavenapt.jobs.MediaPipeline;
 import com.mavenapt.repository.UploadRepository;
 import com.mavenapt.repository.VideoRepository;
 import com.mavenapt.service.MediaProbeService.VideoProbe;
@@ -87,12 +87,14 @@ public class UploadSessionService {
   private MediaProbeService mediaProbeService;
 
   @Autowired
-  private TrailerPipeline trailerPipeline;
+  private MediaPipeline mediaPipeline;
 
   /** Creates an empty video so details/poster/credits can be filled while the source uploads. */
   public T_VIDEO createDraft(Long userId) {
     T_VIDEO video = new T_VIDEO();
     video.setUploaderId(userId);
+    // The film's NFT metadata folder for its whole lifetime (see T_VIDEO.mediaFolder).
+    video.setMediaFolder(java.util.UUID.randomUUID().toString());
     video.setUpload_date_time(LocalDateTime.now());
     video.setUpdated_at(LocalDateTime.now());
     video.setUpdated_by("Draft created");
@@ -309,8 +311,8 @@ public class UploadSessionService {
         if (probe.durationSeconds() > MAX_TRAILER_SECONDS) {
           throw new InvalidRequestException("Trailer must be 30 seconds or shorter");
         }
-        // Frame extraction runs as a job; progress via /api/upload/status.
-        trailerPipeline.trailerUploaded(video, key, storage.reference(key));
+        // Preview only: frames come from a range of the source (POST /api/upload/frames).
+        mediaPipeline.trailerUploaded(video, key, storage.reference(key));
       }
       case POSTER -> {
         String previous = video.getThumbnail();
