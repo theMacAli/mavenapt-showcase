@@ -21,4 +21,12 @@ public interface JobHandler<P> {
 
   /** Called once when the job is given up on (DEAD), e.g. to mark the video FAILED. */
   default void onDead(T_JOB job, P payload, String reason) {}
+
+  /**
+   * Called when a job is cancelled before it ran (by an admin, or replaced by
+   * newer work), in the cancelling transaction, so state it set up (e.g. a
+   * RUNNING flag) does not stay behind. Handlers check their token as usual:
+   * work that was replaced is already superseded.
+   */
+  default void onCancelled(T_JOB job, P payload, String reason) {}
 }

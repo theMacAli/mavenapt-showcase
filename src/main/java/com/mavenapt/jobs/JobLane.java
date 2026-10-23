@@ -7,6 +7,8 @@ package com.mavenapt.jobs;
  */
 public enum JobLane {
   MEDIA,
+  /** Encoding whole films (long, CPU-heavy, run at low priority). */
+  TRANSCODE,
   CHAIN,
   HOUSEKEEPING,
 }

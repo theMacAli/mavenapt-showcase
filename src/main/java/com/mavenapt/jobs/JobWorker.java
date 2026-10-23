@@ -84,6 +84,10 @@ public class JobWorker {
   @Value("${jobs.lanes.media:1}")
   private int mediaThreads;
 
+  /** Separate from media so encoding a film never holds up trailer clips and frames. */
+  @Value("${jobs.lanes.transcode:1}")
+  private int transcodeThreads;
+
   @Value("${jobs.lanes.chain:1}")
   private int chainThreads;
 
@@ -114,6 +118,7 @@ public class JobWorker {
     }
 
     lanes.put(JobLane.MEDIA, newLane("media", mediaThreads));
+    lanes.put(JobLane.TRANSCODE, newLane("transcode", transcodeThreads));
     lanes.put(JobLane.CHAIN, newLane("chain", chainThreads));
     lanes.put(JobLane.HOUSEKEEPING, newLane("housekeeping", housekeepingThreads));
 
